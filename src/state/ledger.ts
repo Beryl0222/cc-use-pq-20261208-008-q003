@@ -56,6 +56,25 @@ export class Ledger {
   get sequence(): number { return this.terminalCount; }
   get fingerprint(): string { return this.chain; }
 
+  get openBatch(): { batch: string; district: string; observed: string; expected: number;
+    received: number; from: number } | null {
+    const open = this.active;
+    if (!open) return null;
+    return { batch: open.opener.batch, district: open.opener.district, observed: open.opener.observed,
+      expected: open.opener.count, received: open.samples.length, from: open.from };
+  }
+
+  // 来源方边界之外的未收尾批次必须整体放弃，绝不与后续字节拼接成观测。
+  discardOpen(to: number): { batch: string; district: string; observed: string; expected: number;
+    received: number; byteRange: Bytes } | null {
+    const open = this.active;
+    if (!open) return null;
+    const record = { batch: open.opener.batch, district: open.opener.district, observed: open.opener.observed,
+      expected: open.opener.count, received: open.samples.length, byteRange: { from: open.from, to } };
+    this.active = null;
+    return record;
+  }
+
   get editions(): Edition[] {
     return [...this.registered.values()];
   }

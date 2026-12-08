@@ -49,10 +49,14 @@ export class FrameReader {
   private sum = new Checksum();
   private stopped = false;
 
-  constructor(readonly limit = maximumFrame) {
+  constructor(readonly limit = maximumFrame, private base = 0) {
     if (!Number.isInteger(limit) || limit < 1 || limit > maximumFrame) {
       throw new RangeError('frame limit outside supported range');
     }
+    if (!Number.isInteger(base) || base < 0) throw new RangeError('frame base offset outside supported range');
+    this.offset = base;
+    this.start = base;
+    this.payloadStart = base;
   }
 
   get position(): number { return this.offset; }

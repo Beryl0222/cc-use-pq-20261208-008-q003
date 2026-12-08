@@ -10,6 +10,10 @@ import { editionFor, payloadEvidence, sourceRange, timeline } from './view/audit
 import { parseCursor, scanFile } from './replay/checkpoint.js';
 import { json, readObject, writeExclusive, writeJson } from './replay/output.js';
 import { encodeEvents, validateChunkSize } from './run/encode.js';
+import { declareBoundaries } from './run/declare.js';
+import { recoverStream } from './run/recover.js';
+import { parseBoundary } from './protocol/boundary.js';
+import { FileByteSource } from './replay/filesource.js';
 
 const commands = {
   inspect: ['file','chunk','salvage','cursor','save'],
@@ -27,6 +31,8 @@ const commands = {
   verify: ['file','proof','chunk'],
   diagnose: ['file','chunks','layout'],
   receipts: ['file','after','limit','district','outcome','chunk'],
+  declare: ['file','name','chunk','save'],
+  recover: ['file','boundary','chunk','save'],
 } as const;
 
 type Command = keyof typeof commands;
@@ -86,14 +92,30 @@ async function inspect(path: string, options: Options, chunk: number) {
 }
 
 async function execute(command: Command, options: Options): Promise<unknown> {
+  const chunk = validateChunkSize(options.get('chunk','4096'));
   if (command === 'encode') {
     const bytes = encodeEvents(await readObject(options.get('events'),20 * 1024 * 1024));
     await writeExclusive(options.get('output'),bytes);
     return { written: bytes.length };
   }
+  if (command === 'declare') {
+    const declaration = await declareBoundaries(options.get('file'), options.get('name','incoming'), chunk);
+    if (options.has('save')) await writeJson(options.get('save'), declaration);
+    return declaration;
+  }
+  if (command === 'recover') {
+    const declaration = parseBoundary(await readObject(options.get('boundary'), 16 * 1024 * 1024));
+    const source = await FileByteSource.open(options.get('file'), chunk);
+    try {
+      const report = await recoverStream(source, declaration, chunk);
+      if (options.has('save')) await writeJson(options.get('save'), report);
+      return report;
+    } finally {
+      await source.close();
+    }
+  }
   const file = options.get('file');
   if (command === 'compare') return compare(file,validateChunkSize(options.get('first','1')),validateChunkSize(options.get('second','4096')));
-  const chunk = validateChunkSize(options.get('chunk','4096'));
   if (command === 'inspect') return inspect(file,options,chunk);
   if (command === 'parts') {
     const manifest = readManifest(await readObject(file,262_144));

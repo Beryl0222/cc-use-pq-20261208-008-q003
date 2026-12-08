@@ -4,6 +4,7 @@ import { appendFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { batch, day, desk, intake, material, scratch, sha, wire } from './fixtures.js';
+import { frameBytes } from '../src/wire/frames.js';
 
 const program = fileURLToPath(new URL('../src/cli.js',import.meta.url));
 
@@ -64,5 +65,37 @@ await scratch(async directory=>{
   const invalid = spawnSync(process.execPath,[program,'locate','--file',encoded,'--from','9','--to','8'],{encoding:'utf8'});
   assert.equal(invalid.status,2);
   assert.equal(JSON.parse(invalid.stderr).issue,'to');
-  process.stdout.write('冻结覆盖、收据恢复、交接反馈和原文分片出处均通过实际命令验证\n');
+
+  // 来源方在完整文件上单独交付可校验边界；线路损坏一个批次后，值班机只在声明边界恢复。
+  const clean = join(directory,'clean-stream.ice');
+  const stream = wire([
+    ...batch('dawn',day(11)), ...batch('noon',day(12)), ...batch('dusk',day(13)),
+  ]);
+  await material(directory,'clean-stream.ice',stream);
+  const boundaryPath = join(directory,'boundary.json');
+  const boundary = cli('declare','--file',clean,'--name','relay','--chunk','4','--save',boundaryPath);
+  assert.deepEqual(boundary.segments.map((item:{batch:string|null})=>item.batch),['dawn','noon','dusk']);
+  const hurt = Buffer.from(stream);
+  const middle = boundary.segments[1];
+  // 人为在坏段内放入一个 CRC 正确、看起来可信的伪造帧。
+  const forged = {kind:'begin',batch:'ghost',district:'north',observed:day(19),count:0};
+  frameBytes(Buffer.from(JSON.stringify(forged),'utf8')).copy(hurt,middle.from + 1);
+  const hurtPath = join(directory,'hurt-stream.ice');
+  await material(directory,'hurt-stream.ice',hurt);
+  const recoveryPath = join(directory,'recovery.json');
+  const recovery = cli('recover','--file',hurtPath,'--boundary',boundaryPath,'--chunk','3','--save',recoveryPath);
+  assert.equal(recovery.wholeIntact,false);
+  assert.deepEqual(recovery.runs.map((item:{role:string;batches:string[]})=>[item.role,item.batches]),[
+    ['prefix',['dawn']],['suffix',['dusk']],
+  ]);
+  assert.deepEqual(recovery.receipts.map((item:{batch:string})=>item.batch),['dawn','dusk']);
+  assert.equal(recovery.quarantine[0].from,middle.from);
+  assert.equal(recovery.quarantine[0].to,middle.to);
+  assert.equal(recovery.quarantine[0].bytes,middle.to-middle.from);
+  assert.equal(recovery.quarantine[0].batch,'noon');
+  assert.deepEqual(recovery.retransmit.map((item:{from:number;to:number})=>[item.from,item.to]),
+    [[middle.from,middle.to]]);
+  assert.equal(JSON.parse(await readFile(recoveryPath,'utf8')).actualSize,stream.length);
+
+  process.stdout.write('冻结覆盖、收据恢复、交接反馈、原文分片出处与坏段边界恢复均通过实际命令验证\n');
 });
